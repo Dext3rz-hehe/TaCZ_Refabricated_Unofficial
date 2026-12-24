@@ -1,29 +1,105 @@
+diff --git a/src/main/java/cn/sh1rocu/tacz/client/TaCZFabricClient.java b/src/main/java/cn/sh1rocu/tacz/client/TaCZFabricClient.java
+index c49dc87..7f1dd25 100644
+--- a/src/main/java/cn/sh1rocu/tacz/client/TaCZFabricClient.java
++++ b/src/main/java/cn/sh1rocu/tacz/client/TaCZFabricClient.java
+@@ -184,6 +184,8 @@ public class TaCZFabricClient implements ClientModInitializer {
+ 
+         RenderItemInHandBobEvent.VIEW.register(FirstPersonRenderGunEvent::cancelItemInHandViewBobbing);
+         com.tacz.guns.api.event.common.GunFirePostEvent.EVENT.register(FirstPersonRenderGunEvent::onGunFirePost);
++        com.tacz.guns.api.event.common.GunFirePostEvent.EVENT.register(com.tacz.guns.client.event.FlashbackReplayEvents::recordShot);
++        com.tacz.guns.api.event.common.GunFireEvent.CALLBACK.register(com.tacz.guns.client.event.FlashbackReplayEvents::playShot);
+ 
+         ClientTickEvents.START_CLIENT_TICK.register(client -> InventoryEvent.onPlayerChangeSelect(client, false));
+         ClientTickEvents.END_CLIENT_TICK.register(client -> InventoryEvent.onPlayerChangeSelect(client, true));
 diff --git a/src/main/java/com/tacz/guns/client/event/FirstPersonRenderGunEvent.java b/src/main/java/com/tacz/guns/client/event/FirstPersonRenderGunEvent.java
-index ff620f9..bd5b4c3 100644
+index ff620f9..d205682 100644
 --- a/src/main/java/com/tacz/guns/client/event/FirstPersonRenderGunEvent.java
 +++ b/src/main/java/com/tacz/guns/client/event/FirstPersonRenderGunEvent.java
-@@ -147,7 +147,7 @@ public class FirstPersonRenderGunEvent {
-     /**
-      * 应用瞄具摄像机定位组、机瞄摄像机定位组和 Idle 摄像机定位组的变换。会在几个摄像机定位之间插值。
-      */
--    private static void applyFirstPersonPositioningTransform(PoseStack poseStack, BedrockGunModel model, ItemStack stack, float aimingProgress, float refitScreenOpeningProgress) {
-+    public static void applyFirstPersonPositioningTransform(PoseStack poseStack, BedrockGunModel model, ItemStack stack, float aimingProgress, float refitScreenOpeningProgress) {
-         IGun iGun = IGun.getIGunOrNull(stack);
-         if (iGun == null) {
-             return;
+@@ -139,6 +139,22 @@ public class FirstPersonRenderGunEvent {
+         applyAnimationConstraintTransform(poseStack, model, aimingProgress * (1 - refitScreenOpeningProgress));
+     }
+ 
++    /** Starts the recoil sway and muzzle flash for a shot replayed from a recording. */
++    public static void onReplayShot() {
++        shootTimeStamp = GunTime.nowMillis();
++        MuzzleFlashRender.onShoot();
++    }
++
++    /** Recoil sway, aim position and animation constraint for a replayed first-person view. */
++    public static void applyReplayTransform(ItemStack stack, PoseStack poseStack, BedrockGunModel model, float partialTicks) {
++        var viewer = Minecraft.getInstance().player;
++        // LocalPlayerMixin makes this return the spectated player's aim during a replay.
++        float aimingProgress = AIMING_DYNAMICS.update(IClientPlayerGunOperator.fromLocalPlayer(viewer).getClientAimingProgress(partialTicks));
++        applyShootSwayAndRotation(model, aimingProgress);
++        applyFirstPersonPositioningTransform(poseStack, model, stack, aimingProgress, 0);
++        applyAnimationConstraintTransform(poseStack, model, aimingProgress);
++    }
++
+     private static void applyGunMovements(BedrockGunModel model, float aimingProgress, float partialTicks) {
+         applyShootSwayAndRotation(model, aimingProgress);
+         applyJumpingSway(model, partialTicks);
+diff --git a/src/main/java/com/tacz/guns/client/event/FlashbackReplayEvents.java b/src/main/java/com/tacz/guns/client/event/FlashbackReplayEvents.java
+new file mode 100644
+index 0000000..9ca4eff
+--- /dev/null
++++ b/src/main/java/com/tacz/guns/client/event/FlashbackReplayEvents.java
+@@ -0,0 +1,51 @@
++package com.tacz.guns.client.event;
++
++import com.tacz.guns.api.TimelessAPI;
++import com.tacz.guns.api.event.common.GunFireEvent;
++import com.tacz.guns.api.event.common.GunFirePostEvent;
++import com.tacz.guns.api.item.IGun;
++import com.tacz.guns.client.animation.statemachine.GunAnimationConstant;
++import com.tacz.guns.compat.flashback.FlashbackCompat;
++import com.tacz.guns.network.message.event.ServerMessageGunFire;
++import net.fabricmc.api.EnvType;
++import net.fabricmc.api.Environment;
++import net.minecraft.client.Minecraft;
++import net.minecraft.client.player.AbstractClientPlayer;
++import net.minecraft.world.item.ItemStack;
++
++/**
++ * The server tells everyone except the shooter about a shot, so the recorder stores its own shots.
++ */
++@Environment(EnvType.CLIENT)
++public final class FlashbackReplayEvents {
++    private FlashbackReplayEvents() {
++    }
++
++    /** While recording: store each shot of the local player. */
++    public static void recordShot(GunFirePostEvent event) {
++        var player = Minecraft.getInstance().player;
++        if (event.getLogicalSide().isClient() && player != null && event.getShooter() == player
++                && FlashbackCompat.isRecording()) {
++            FlashbackCompat.record(new ServerMessageGunFire(player.getId(), event.getGunItemStack()));
++        }
++    }
++
++    /** During playback: animate the first-person view when the spectated player fires. */
++    public static void playShot(GunFireEvent event) {
++        AbstractClientPlayer player = FlashbackCompat.getSpectatingPlayer();
++        if (player == null || event.isCanceled() || !event.getLogicalSide().isClient() || event.getShooter() != player) {
++            return;
++        }
++        ItemStack stack = player.getMainHandItem();
++        if (IGun.getIGunOrNull(stack) == null) {
++            return;
++        }
++        TimelessAPI.getGunDisplay(stack).ifPresent(display -> {
++            var stateMachine = display.getAnimationStateMachine();
++            if (stateMachine != null) {
++                stateMachine.trigger(GunAnimationConstant.INPUT_SHOOT);
++            }
++            FirstPersonRenderGunEvent.onReplayShot();
++        });
++    }
++}
 diff --git a/src/main/java/com/tacz/guns/client/renderer/item/GunItemRendererWrapper.java b/src/main/java/com/tacz/guns/client/renderer/item/GunItemRendererWrapper.java
-index ea40271..0c31ccb 100644
+index ea40271..0c8a0d3 100644
 --- a/src/main/java/com/tacz/guns/client/renderer/item/GunItemRendererWrapper.java
 +++ b/src/main/java/com/tacz/guns/client/renderer/item/GunItemRendererWrapper.java
-@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
- import com.mojang.blaze3d.vertex.VertexConsumer;
- import com.mojang.math.Axis;
- import com.tacz.guns.api.TimelessAPI;
-+import com.tacz.guns.api.entity.IGunOperator;
- import com.tacz.guns.api.client.animation.statemachine.LuaAnimationStateMachine;
- import com.tacz.guns.api.client.event.BeforeRenderHandEvent;
- import com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator;
-@@ -28,6 +29,7 @@ import com.tacz.guns.compat.iris.IrisCompat;
+@@ -28,6 +28,7 @@ import com.tacz.guns.compat.iris.IrisCompat;
  import com.tacz.guns.util.RenderDistance;
  import com.tacz.guns.util.math.MathUtil;
  import net.minecraft.client.Minecraft;
@@ -31,13 +107,13 @@ index ea40271..0c31ccb 100644
  import net.minecraft.client.player.LocalPlayer;
  import net.minecraft.client.renderer.SubmitNodeCollector;
  import net.minecraft.client.renderer.rendertype.RenderType;
-@@ -324,6 +326,51 @@ public class GunItemRendererWrapper extends AnimateGeoItemRenderer<BedrockGunMod
+@@ -324,6 +325,54 @@ public class GunItemRendererWrapper extends AnimateGeoItemRenderer<BedrockGunMod
          });
      }
  
 +    /**
-+     * First-person view of a recorded player in a Flashback replay. Aim comes from TACZ's synced data,
-+     * which the replay contains. Recoil, reload, inspect and muzzle flash are not reproduced yet.
++     * First-person view of a recorded player in a Flashback replay. Aim comes from TACZ's synced data
++     * and shots from the recorder. Reload and inspect are not reproduced yet.
 +     */
 +    public void renderReplayFirstPerson(AbstractClientPlayer player, ItemStack stack, ItemDisplayContext ctx,
 +                                        PoseStack poseStack, SubmitNodeCollector collector, int light, float partialTick) {
@@ -64,10 +140,10 @@ index ea40271..0c31ccb 100644
 +            }
 +            poseStack.translate(0, 1.5f, 0);
 +            poseStack.mulPose(Axis.ZP.rotationDegrees(180f));
-+            float aimingProgress = IGunOperator.fromLivingEntity(player).getSynAimingProgress();
-+            FirstPersonRenderGunEvent.applyFirstPersonPositioningTransform(poseStack, gunModel, stack, aimingProgress, 0);
-+            FirstPersonRenderGunEvent.applyAnimationConstraintTransform(poseStack, gunModel, aimingProgress);
++            FirstPersonRenderGunEvent.applyReplayTransform(stack, poseStack, gunModel, partialTick);
 +
++            MuzzleFlashRender.isSelf = true;
++            ShellRender.isSelf = true;
 +            ScopeRenderTypes.beginViewmodelSubmission();
 +            RenderType renderType = display.enablesTransparency()
 +                    ? RenderTypes.entityTranslucent(display.getModelTexture())
@@ -75,8 +151,11 @@ index ea40271..0c31ccb 100644
 +            ViewmodelFlash.submit(stack, light, baseLight ->
 +                    gunModel.submit(poseStack, stack, ctx, collector, renderType,
 +                            display.getModelTexture(), baseLight, OverlayTexture.NO_OVERLAY));
++            cacheMuzzlePosition(poseStack, gunModel);
 +            poseStack.popPose();
 +            gunModel.cleanAnimationTransform();
++            MuzzleFlashRender.isSelf = false;
++            ShellRender.isSelf = false;
 +        });
 +    }
 +
@@ -84,7 +163,7 @@ index ea40271..0c31ccb 100644
          if (gunModel.getMuzzleFlashPosPath() != null) {
              // 计算出枪口相对于摄像机中心的坐标
 diff --git a/src/main/java/com/tacz/guns/client/sound/SoundPlayManager.java b/src/main/java/com/tacz/guns/client/sound/SoundPlayManager.java
-index 7fc79d1..282ef80 100644
+index 7fc79d1..f03e5c3 100644
 --- a/src/main/java/com/tacz/guns/client/sound/SoundPlayManager.java
 +++ b/src/main/java/com/tacz/guns/client/sound/SoundPlayManager.java
 @@ -5,9 +5,11 @@ import com.tacz.guns.api.TimelessAPI;
@@ -108,7 +187,7 @@ index 7fc79d1..282ef80 100644
 +            return null;
 +        }
 +        if (entity == minecraft.player && FlashbackCompat.isRecording()) {
-+            FlashbackCompat.recordSound(new ServerMessageFlashbackSound(entity.getId(), name, volume, pitch, distance, mono));
++            FlashbackCompat.record(new ServerMessageFlashbackSound(entity.getId(), name, volume, pitch, distance, mono));
 +        }
          if (concurrencyLimit > 0) {
              limitConcurrentGunSound(minecraft, entity.getId(), name, concurrencyLimit);
@@ -134,20 +213,21 @@ index 7fc79d1..282ef80 100644
          if (isLocalPlayer(entity)) {
 diff --git a/src/main/java/com/tacz/guns/compat/flashback/FlashbackCompat.java b/src/main/java/com/tacz/guns/compat/flashback/FlashbackCompat.java
 new file mode 100644
-index 0000000..f467e53
+index 0000000..8836920
 --- /dev/null
 +++ b/src/main/java/com/tacz/guns/compat/flashback/FlashbackCompat.java
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,108 @@
 +package com.tacz.guns.compat.flashback;
 +
 +import com.tacz.guns.GunMod;
-+import com.tacz.guns.network.message.ServerMessageFlashbackSound;
++import com.tacz.guns.api.entity.IGunOperator;
 +import net.fabricmc.api.EnvType;
 +import net.fabricmc.api.Environment;
 +import net.fabricmc.loader.api.FabricLoader;
 +import net.minecraft.client.player.AbstractClientPlayer;
 +import net.minecraft.network.ConnectionProtocol;
 +import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
++import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 +import org.jetbrains.annotations.Nullable;
 +
 +import java.lang.reflect.Field;
@@ -218,8 +298,16 @@ index 0000000..f467e53
 +        }
 +    }
 +
-+    /** Writes a sound the recording player heard into the replay. Nothing is sent over the network. */
-+    public static void recordSound(ServerMessageFlashbackSound message) {
++    /**
++     * Synced aim progress of the spectated player, or -1 outside a replay or when nobody is spectated.
++     */
++    public static float spectatedAimingProgress() {
++        AbstractClientPlayer player = getSpectatingPlayer();
++        return player == null ? -1 : IGunOperator.fromLivingEntity(player).getSynAimingProgress();
++    }
++
++    /** Writes something only the recording player experienced into the replay. Nothing goes over the network. */
++    public static void record(CustomPacketPayload message) {
 +        if (!available) return;
 +        try {
 +            Object recorder = recorderField.get(null);
@@ -238,7 +326,7 @@ index 0000000..f467e53
 +    }
 +}
 diff --git a/src/main/java/com/tacz/guns/mixin/client/ItemInHandRendererMixin.java b/src/main/java/com/tacz/guns/mixin/client/ItemInHandRendererMixin.java
-index 2816ca3..bc1a436 100644
+index 2816ca3..48ee7dd 100644
 --- a/src/main/java/com/tacz/guns/mixin/client/ItemInHandRendererMixin.java
 +++ b/src/main/java/com/tacz/guns/mixin/client/ItemInHandRendererMixin.java
 @@ -8,6 +8,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
@@ -250,7 +338,7 @@ index 2816ca3..bc1a436 100644
  import com.tacz.guns.compat.firstperson.FirstPersonAnimationCompat;
  import com.tacz.guns.compat.iris.IrisCompat;
  import net.minecraft.client.Minecraft;
-@@ -106,6 +108,39 @@ public class ItemInHandRendererMixin implements KeepingItemRenderer {
+@@ -106,6 +108,41 @@ public class ItemInHandRendererMixin implements KeepingItemRenderer {
       * 视角回摆<b>仍然保留</b>（它在本方法之前执行），这正是
       * {@code GunItemRendererWrapper#renderFirstPerson} 开头那段"逆转原版延滞效果"所预期的输入。</p>
       */
@@ -283,6 +371,8 @@ index 2816ca3..bc1a436 100644
 +                ? ItemDisplayContext.FIRST_PERSON_RIGHT_HAND
 +                : ItemDisplayContext.FIRST_PERSON_LEFT_HAND;
 +        poseStack.pushPose();
++        // Flashback skips renderHandsWithItems, so apply the gun's hand camera animation here.
++        BeforeRenderHandEvent.CALLBACK.invoker().post(new BeforeRenderHandEvent(poseStack));
 +        gunRenderer.renderReplayFirstPerson(player, mainStack, context, poseStack, collector, lightCoords, frameInterp);
 +        poseStack.popPose();
 +    }
@@ -290,6 +380,22 @@ index 2816ca3..bc1a436 100644
      @WrapOperation(
              method = "renderHandsWithItems",
              at = @At(
+diff --git a/src/main/java/com/tacz/guns/mixin/client/LocalPlayerMixin.java b/src/main/java/com/tacz/guns/mixin/client/LocalPlayerMixin.java
+index 3a1414d..ab72da2 100644
+--- a/src/main/java/com/tacz/guns/mixin/client/LocalPlayerMixin.java
++++ b/src/main/java/com/tacz/guns/mixin/client/LocalPlayerMixin.java
+@@ -102,7 +102,10 @@ public abstract class LocalPlayerMixin implements IClientPlayerGunOperator {
+     @Unique
+     @Override
+     public float getClientAimingProgress(float partialTicks) {
+-        return tac$aim.getClientAimingProgress(partialTicks);
++        // In a Flashback replay the local player is only the camera: report the spectated player's aim,
++        // so scopes, zoom, crosshair and camera animation follow the recording.
++        float replay = com.tacz.guns.compat.flashback.FlashbackCompat.spectatedAimingProgress();
++        return replay >= 0 ? replay : tac$aim.getClientAimingProgress(partialTicks);
+     }
+ 
+     @Unique
 diff --git a/src/main/java/com/tacz/guns/network/NetworkHandler.java b/src/main/java/com/tacz/guns/network/NetworkHandler.java
 index f03b0a9..caace70 100644
 --- a/src/main/java/com/tacz/guns/network/NetworkHandler.java
