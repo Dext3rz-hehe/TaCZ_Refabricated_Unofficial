@@ -1,16 +1,85 @@
 diff --git a/src/main/java/cn/sh1rocu/tacz/client/TaCZFabricClient.java b/src/main/java/cn/sh1rocu/tacz/client/TaCZFabricClient.java
-index c49dc87..7f1dd25 100644
+index c49dc87..730eb69 100644
 --- a/src/main/java/cn/sh1rocu/tacz/client/TaCZFabricClient.java
 +++ b/src/main/java/cn/sh1rocu/tacz/client/TaCZFabricClient.java
-@@ -184,6 +184,8 @@ public class TaCZFabricClient implements ClientModInitializer {
+@@ -184,6 +184,11 @@ public class TaCZFabricClient implements ClientModInitializer {
  
          RenderItemInHandBobEvent.VIEW.register(FirstPersonRenderGunEvent::cancelItemInHandViewBobbing);
          com.tacz.guns.api.event.common.GunFirePostEvent.EVENT.register(FirstPersonRenderGunEvent::onGunFirePost);
 +        com.tacz.guns.api.event.common.GunFirePostEvent.EVENT.register(com.tacz.guns.client.event.FlashbackReplayEvents::recordShot);
 +        com.tacz.guns.api.event.common.GunFireEvent.CALLBACK.register(com.tacz.guns.client.event.FlashbackReplayEvents::playShot);
++        com.tacz.guns.api.event.common.GunReloadEvent.CALLBACK.register(com.tacz.guns.client.event.FlashbackReplayEvents::recordReload);
++        com.tacz.guns.api.event.common.GunShootEvent.CALLBACK.register(com.tacz.guns.client.event.FlashbackReplayEvents::recordShoot);
++        ClientTickEvents.END_CLIENT_TICK.register(com.tacz.guns.client.event.FlashbackReplayEvents::tickReplay);
  
          ClientTickEvents.START_CLIENT_TICK.register(client -> InventoryEvent.onPlayerChangeSelect(client, false));
          ClientTickEvents.END_CLIENT_TICK.register(client -> InventoryEvent.onPlayerChangeSelect(client, true));
+diff --git a/src/main/java/com/tacz/guns/api/client/animation/statemachine/AnimationStateMachine.java b/src/main/java/com/tacz/guns/api/client/animation/statemachine/AnimationStateMachine.java
+index b30245a..2e7757f 100644
+--- a/src/main/java/com/tacz/guns/api/client/animation/statemachine/AnimationStateMachine.java
++++ b/src/main/java/com/tacz/guns/api/client/animation/statemachine/AnimationStateMachine.java
+@@ -97,6 +97,7 @@ public class AnimationStateMachine<T extends AnimationStateContext> {
+         if (context == null || currentStates == null) {
+             return;
+         }
++        com.tacz.guns.client.event.FlashbackReplayEvents.onAnimationInput(this, condition);
+         // 【快照 + 栈式恢复】脚本的 update/entry 里会再调 context:trigger（重入），
+         // 恢复成外层的快照而不是无脑清 -1，否则内层返回后外层的豁免规则就失效了。
+         long prevFloor = triggerSpawnFloor;
+diff --git a/src/main/java/com/tacz/guns/client/animation/statemachine/GunAnimationStateContext.java b/src/main/java/com/tacz/guns/client/animation/statemachine/GunAnimationStateContext.java
+index 2c6248e..c031856 100644
+--- a/src/main/java/com/tacz/guns/client/animation/statemachine/GunAnimationStateContext.java
++++ b/src/main/java/com/tacz/guns/client/animation/statemachine/GunAnimationStateContext.java
+@@ -273,7 +273,8 @@ public class GunAnimationStateContext extends ItemAnimationStateContext {
+      * @return 玩家的按键输入是否为上 (对应着移动中的前进按键，如 W)
+      */
+     public boolean isInputUp() {
+-        return Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.forward()).orElse(false);
++        return com.tacz.guns.client.event.FlashbackReplayEvents.key(com.tacz.guns.client.event.FlashbackReplayEvents.KEY_UP,
++                Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.forward()).orElse(false));
+     }
+ 
+     /**
+@@ -282,7 +283,8 @@ public class GunAnimationStateContext extends ItemAnimationStateContext {
+      * @return 玩家的按键输入是否为下 (对应着移动中的后退按键，如 S)
+      */
+     public boolean isInputDown() {
+-        return Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.backward()).orElse(false);
++        return com.tacz.guns.client.event.FlashbackReplayEvents.key(com.tacz.guns.client.event.FlashbackReplayEvents.KEY_DOWN,
++                Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.backward()).orElse(false));
+     }
+ 
+     /**
+@@ -291,7 +293,8 @@ public class GunAnimationStateContext extends ItemAnimationStateContext {
+      * @return 玩家的按键输入是否为左 (对应着移动中的左移按键，如 A)
+      */
+     public boolean isInputLeft() {
+-        return Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.left()).orElse(false);
++        return com.tacz.guns.client.event.FlashbackReplayEvents.key(com.tacz.guns.client.event.FlashbackReplayEvents.KEY_LEFT,
++                Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.left()).orElse(false));
+     }
+ 
+     /**
+@@ -300,7 +303,8 @@ public class GunAnimationStateContext extends ItemAnimationStateContext {
+      * @return 玩家的按键输入是否为右 (对应着移动中的右移按键，如 D)
+      */
+     public boolean isInputRight() {
+-        return Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.right()).orElse(false);
++        return com.tacz.guns.client.event.FlashbackReplayEvents.key(com.tacz.guns.client.event.FlashbackReplayEvents.KEY_RIGHT,
++                Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.right()).orElse(false));
+     }
+ 
+     /**
+@@ -309,7 +313,8 @@ public class GunAnimationStateContext extends ItemAnimationStateContext {
+      * @return 玩家的按键输入是否为跳跃 (对应着移动中的跳跃按键，如 Space)
+      */
+     public boolean isInputJumping() {
+-        return Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.jump()).orElse(false);
++        return com.tacz.guns.client.event.FlashbackReplayEvents.key(com.tacz.guns.client.event.FlashbackReplayEvents.KEY_JUMP,
++                Optional.ofNullable(Minecraft.getInstance().player).map(player -> player.input.keyPresses.jump()).orElse(false));
+     }
+ 
+     /**
 diff --git a/src/main/java/com/tacz/guns/client/event/FirstPersonRenderGunEvent.java b/src/main/java/com/tacz/guns/client/event/FirstPersonRenderGunEvent.java
 index ff620f9..d205682 100644
 --- a/src/main/java/com/tacz/guns/client/event/FirstPersonRenderGunEvent.java
@@ -40,31 +109,153 @@ index ff620f9..d205682 100644
          applyJumpingSway(model, partialTicks);
 diff --git a/src/main/java/com/tacz/guns/client/event/FlashbackReplayEvents.java b/src/main/java/com/tacz/guns/client/event/FlashbackReplayEvents.java
 new file mode 100644
-index 0000000..9ca4eff
+index 0000000..aac271c
 --- /dev/null
 +++ b/src/main/java/com/tacz/guns/client/event/FlashbackReplayEvents.java
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,173 @@
 +package com.tacz.guns.client.event;
 +
++import cn.sh1rocu.tacz.compat.fabric.BuiltinItemRendererRegistry;
 +import com.tacz.guns.api.TimelessAPI;
 +import com.tacz.guns.api.event.common.GunFireEvent;
 +import com.tacz.guns.api.event.common.GunFirePostEvent;
++import com.tacz.guns.api.event.common.GunReloadEvent;
++import com.tacz.guns.api.event.common.GunShootEvent;
 +import com.tacz.guns.api.item.IGun;
 +import com.tacz.guns.client.animation.statemachine.GunAnimationConstant;
++import com.tacz.guns.client.renderer.item.GunItemRendererWrapper;
 +import com.tacz.guns.compat.flashback.FlashbackCompat;
++import com.tacz.guns.network.message.ServerMessageFlashbackAnimation;
 +import com.tacz.guns.network.message.event.ServerMessageGunFire;
++import com.tacz.guns.network.message.event.ServerMessageGunReload;
++import com.tacz.guns.network.message.event.ServerMessageGunShoot;
 +import net.fabricmc.api.EnvType;
 +import net.fabricmc.api.Environment;
 +import net.minecraft.client.Minecraft;
 +import net.minecraft.client.player.AbstractClientPlayer;
 +import net.minecraft.world.item.ItemStack;
 +
++import java.util.Set;
++
 +/**
 + * The server tells everyone except the shooter about a shot, so the recorder stores its own shots.
 + */
 +@Environment(EnvType.CLIENT)
 +public final class FlashbackReplayEvents {
++    public static final int KEY_UP = 1;
++    public static final int KEY_DOWN = 2;
++    public static final int KEY_LEFT = 4;
++    public static final int KEY_RIGHT = 8;
++    public static final int KEY_JUMP = 16;
++
++    /** Inputs stored as they happen. Shots are stored separately, put-away is not replayed. */
++    private static final Set<String> ACTIONS = Set.of(
++            GunAnimationConstant.INPUT_DRAW, GunAnimationConstant.INPUT_RELOAD, GunAnimationConstant.INPUT_CANCEL_RELOAD,
++            GunAnimationConstant.INPUT_INSPECT, GunAnimationConstant.INPUT_INSPECT_BREAK_OUT, GunAnimationConstant.INPUT_BOLT,
++            GunAnimationConstant.INPUT_FIRE_SELECT, GunAnimationConstant.INPUT_BAYONET_MUZZLE,
++            GunAnimationConstant.INPUT_BAYONET_STOCK, GunAnimationConstant.INPUT_BAYONET_PUSH);
++    private static final Set<String> MOVEMENT = Set.of(
++            GunAnimationConstant.INPUT_IDLE, GunAnimationConstant.INPUT_WALK, GunAnimationConstant.INPUT_RUN);
++
++    private static Object movementRecorder;
++    private static String recordedMovement;
++    private static int recordedKeys;
++    private static long recordedAt;
++
++    private static int replayEntityId = -1;
++    private static String replayMovement;
++    private static int replayKeys;
++
 +    private FlashbackReplayEvents() {
++    }
++
++    /** While recording: called for every input of every animation state machine. */
++    public static void onAnimationInput(Object stateMachine, String input) {
++        boolean movement = MOVEMENT.contains(input);
++        if (!movement && !ACTIONS.contains(input)) return;
++        Object recorder = FlashbackCompat.recorder();
++        if (recorder == null) return;
++        var player = Minecraft.getInstance().player;
++        if (player == null) return;
++        var display = TimelessAPI.getGunDisplay(player.getMainHandItem()).orElse(null);
++        if (display == null || display.getAnimationStateMachine() != stateMachine) return;
++
++        int keys = 0;
++        if (player.input != null) {
++            var presses = player.input.keyPresses;
++            keys = (presses.forward() ? KEY_UP : 0) | (presses.backward() ? KEY_DOWN : 0)
++                    | (presses.left() ? KEY_LEFT : 0) | (presses.right() ? KEY_RIGHT : 0)
++                    | (presses.jump() ? KEY_JUMP : 0);
++        }
++        if (movement) {
++            long now = System.currentTimeMillis();
++            // Repeat once a second so that seeking in the replay recovers the movement state.
++            if (recorder == movementRecorder && input.equals(recordedMovement) && keys == recordedKeys
++                    && now - recordedAt < 1000) {
++                return;
++            }
++            movementRecorder = recorder;
++            recordedMovement = input;
++            recordedKeys = keys;
++            recordedAt = now;
++        }
++        FlashbackCompat.record(new ServerMessageFlashbackAnimation(player.getId(), input, keys));
++    }
++
++    /** During playback: feed a stored input to the spectated player's gun. */
++    public static void playAnimation(ServerMessageFlashbackAnimation message) {
++        if (!FlashbackCompat.isInReplay()) return;
++        boolean movement = MOVEMENT.contains(message.input());
++        if (movement) {
++            replayEntityId = message.entityId();
++            replayMovement = message.input();
++            replayKeys = message.keys();
++        }
++        AbstractClientPlayer player = FlashbackCompat.getSpectatingPlayer();
++        if (player == null || player.getId() != message.entityId() || movement) return;
++        ItemStack stack = player.getMainHandItem();
++        var renderer = BuiltinItemRendererRegistry.INSTANCE.get(stack.getItem());
++        if (!(renderer instanceof GunItemRendererWrapper gunRenderer)) return;
++        if (message.input().equals(GunAnimationConstant.INPUT_DRAW)) {
++            gunRenderer.tryInit(stack, player, 1);
++        } else {
++            gunRenderer.triggerAnimation(stack, message.input());
++        }
++    }
++
++    /** During playback: walking and running need their input repeated every tick, as in normal play. */
++    public static void tickReplay(Minecraft client) {
++        AbstractClientPlayer player = FlashbackCompat.getSpectatingPlayer();
++        if (player == null || player.getId() != replayEntityId || replayMovement == null) return;
++        TimelessAPI.getGunDisplay(player.getMainHandItem()).ifPresent(display -> {
++            var stateMachine = display.getAnimationStateMachine();
++            if (stateMachine != null) {
++                stateMachine.trigger(replayMovement);
++            }
++        });
++    }
++
++    /** Movement keys for animation scripts: the recorded ones in a replay, otherwise the live value. */
++    public static boolean key(int key, boolean live) {
++        return FlashbackCompat.getSpectatingPlayer() == null ? live : (replayKeys & key) != 0;
++    }
++
++    /** While recording: the server does not send our own reload back, third-person playback needs it. */
++    public static void recordReload(GunReloadEvent event) {
++        var player = Minecraft.getInstance().player;
++        if (!event.isCanceled() && event.getLogicalSide().isClient() && player != null && event.getEntity() == player
++                && FlashbackCompat.isRecording()) {
++            FlashbackCompat.record(new ServerMessageGunReload(player.getId(), event.getGunItemStack()));
++        }
++    }
++
++    /** While recording: same as {@link #recordReload}, for the third-person shooting animation. */
++    public static void recordShoot(GunShootEvent event) {
++        var player = Minecraft.getInstance().player;
++        if (!event.isCanceled() && event.getLogicalSide().isClient() && player != null && event.getShooter() == player
++                && FlashbackCompat.isRecording()) {
++            FlashbackCompat.record(new ServerMessageGunShoot(player.getId(), event.getGunItemStack()));
++        }
 +    }
 +
 +    /** While recording: store each shot of the local player. */
@@ -96,7 +287,7 @@ index 0000000..9ca4eff
 +    }
 +}
 diff --git a/src/main/java/com/tacz/guns/client/renderer/item/GunItemRendererWrapper.java b/src/main/java/com/tacz/guns/client/renderer/item/GunItemRendererWrapper.java
-index ea40271..0c8a0d3 100644
+index ea40271..9172d73 100644
 --- a/src/main/java/com/tacz/guns/client/renderer/item/GunItemRendererWrapper.java
 +++ b/src/main/java/com/tacz/guns/client/renderer/item/GunItemRendererWrapper.java
 @@ -28,6 +28,7 @@ import com.tacz.guns.compat.iris.IrisCompat;
@@ -113,7 +304,7 @@ index ea40271..0c8a0d3 100644
  
 +    /**
 +     * First-person view of a recorded player in a Flashback replay. Aim comes from TACZ's synced data
-+     * and shots from the recorder. Reload and inspect are not reproduced yet.
++     * shots and animation inputs from the recorder.
 +     */
 +    public void renderReplayFirstPerson(AbstractClientPlayer player, ItemStack stack, ItemDisplayContext ctx,
 +                                        PoseStack poseStack, SubmitNodeCollector collector, int light, float partialTick) {
@@ -213,10 +404,10 @@ index 7fc79d1..f03e5c3 100644
          if (isLocalPlayer(entity)) {
 diff --git a/src/main/java/com/tacz/guns/compat/flashback/FlashbackCompat.java b/src/main/java/com/tacz/guns/compat/flashback/FlashbackCompat.java
 new file mode 100644
-index 0000000..8836920
+index 0000000..8c829ff
 --- /dev/null
 +++ b/src/main/java/com/tacz/guns/compat/flashback/FlashbackCompat.java
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,120 @@
 +package com.tacz.guns.compat.flashback;
 +
 +import com.tacz.guns.GunMod;
@@ -283,6 +474,18 @@ index 0000000..8836920
 +        if (!available) return null;
 +        try {
 +            return (AbstractClientPlayer) getSpectatingPlayer.invoke(null);
++        } catch (ReflectiveOperationException e) {
++            disable(e);
++            return null;
++        }
++    }
++
++    /** The active recorder, or null. Lets callers notice that a new recording started. */
++    @Nullable
++    public static Object recorder() {
++        if (!available) return null;
++        try {
++            return recorderField.get(null);
 +        } catch (ReflectiveOperationException e) {
 +            disable(e);
 +            return null;
@@ -381,7 +584,7 @@ index 2816ca3..48ee7dd 100644
              method = "renderHandsWithItems",
              at = @At(
 diff --git a/src/main/java/com/tacz/guns/mixin/client/LocalPlayerMixin.java b/src/main/java/com/tacz/guns/mixin/client/LocalPlayerMixin.java
-index 3a1414d..ab72da2 100644
+index 3a1414d..06a6512 100644
 --- a/src/main/java/com/tacz/guns/mixin/client/LocalPlayerMixin.java
 +++ b/src/main/java/com/tacz/guns/mixin/client/LocalPlayerMixin.java
 @@ -102,7 +102,10 @@ public abstract class LocalPlayerMixin implements IClientPlayerGunOperator {
@@ -396,28 +599,80 @@ index 3a1414d..ab72da2 100644
      }
  
      @Unique
+@@ -139,7 +142,10 @@ public abstract class LocalPlayerMixin implements IClientPlayerGunOperator {
+ 
+     @Override
+     public boolean isAim() {
+-        return tac$aim.isAim();
++        var spectated = com.tacz.guns.compat.flashback.FlashbackCompat.getSpectatingPlayer();
++        return spectated != null
++                ? com.tacz.guns.api.entity.IGunOperator.fromLivingEntity(spectated).getSynIsAiming()
++                : tac$aim.isAim();
+     }
+ 
+     @Override
 diff --git a/src/main/java/com/tacz/guns/network/NetworkHandler.java b/src/main/java/com/tacz/guns/network/NetworkHandler.java
-index f03b0a9..caace70 100644
+index f03b0a9..82acd33 100644
 --- a/src/main/java/com/tacz/guns/network/NetworkHandler.java
 +++ b/src/main/java/com/tacz/guns/network/NetworkHandler.java
-@@ -60,6 +60,8 @@ public class NetworkHandler {
+@@ -60,6 +60,10 @@ public class NetworkHandler {
          PayloadTypeRegistry.playS2C().register(ServerMessageSyncGunPackPart.Extended.TYPE, ServerMessageSyncGunPackPart.Extended.CODEC);
          PayloadTypeRegistry.playS2C().register(ServerMessageAmmoStorageContents.TYPE, ServerMessageAmmoStorageContents.STREAM_CODEC);
          PayloadTypeRegistry.playS2C().register(ServerMessageSound.TYPE, ServerMessageSound.CODEC);
++        PayloadTypeRegistry.playS2C().register(com.tacz.guns.network.message.ServerMessageFlashbackAnimation.TYPE,
++                com.tacz.guns.network.message.ServerMessageFlashbackAnimation.CODEC);
 +        PayloadTypeRegistry.playS2C().register(com.tacz.guns.network.message.ServerMessageFlashbackSound.TYPE,
 +                com.tacz.guns.network.message.ServerMessageFlashbackSound.CODEC);
          PayloadTypeRegistry.playS2C().register(ServerMessageCraft.TYPE, ServerMessageCraft.CODEC);
          PayloadTypeRegistry.playS2C().register(ServerMessageRefreshRefitScreen.TYPE, ServerMessageRefreshRefitScreen.CODEC);
          PayloadTypeRegistry.playS2C().register(ServerMessageSwapItem.TYPE, ServerMessageSwapItem.CODEC);
-@@ -136,6 +138,8 @@ public class NetworkHandler {
+@@ -136,6 +140,10 @@ public class NetworkHandler {
          });
  
          ClientPlayNetworking.registerGlobalReceiver(ServerMessageSound.TYPE, (msg, ctx) -> msg.handle(ctx.player(), ctx.responseSender()));
++        ClientPlayNetworking.registerGlobalReceiver(com.tacz.guns.network.message.ServerMessageFlashbackAnimation.TYPE,
++                (msg, ctx) -> com.tacz.guns.client.event.FlashbackReplayEvents.playAnimation(msg));
 +        ClientPlayNetworking.registerGlobalReceiver(com.tacz.guns.network.message.ServerMessageFlashbackSound.TYPE,
 +                (msg, ctx) -> com.tacz.guns.client.sound.SoundPlayManager.playRecordedSound(msg));
          ClientPlayNetworking.registerGlobalReceiver(ServerMessageCraft.TYPE, (msg, ctx) -> msg.handle(ctx.player(), ctx.responseSender()));
          ClientPlayNetworking.registerGlobalReceiver(ServerMessageRefreshRefitScreen.TYPE, (msg, ctx) -> msg.handle(ctx.player(), ctx.responseSender()));
          ClientPlayNetworking.registerGlobalReceiver(ServerMessageSwapItem.TYPE, (msg, ctx) -> msg.handle(ctx.player(), ctx.responseSender()));
+diff --git a/src/main/java/com/tacz/guns/network/message/ServerMessageFlashbackAnimation.java b/src/main/java/com/tacz/guns/network/message/ServerMessageFlashbackAnimation.java
+new file mode 100644
+index 0000000..889d3f3
+--- /dev/null
++++ b/src/main/java/com/tacz/guns/network/message/ServerMessageFlashbackAnimation.java
+@@ -0,0 +1,30 @@
++package com.tacz.guns.network.message;
++
++import com.tacz.guns.GunMod;
++import net.minecraft.network.FriendlyByteBuf;
++import net.minecraft.network.codec.StreamCodec;
++import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
++import net.minecraft.resources.Identifier;
++
++/** A first-person animation input stored in a Flashback replay. Only ever produced by the recorder. */
++public record ServerMessageFlashbackAnimation(int entityId, String input, int keys) implements CustomPacketPayload {
++    public static final CustomPacketPayload.Type<ServerMessageFlashbackAnimation> TYPE =
++            new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath(GunMod.MOD_ID, "s2c_flashback_animation"));
++    public static final StreamCodec<FriendlyByteBuf, ServerMessageFlashbackAnimation> CODEC =
++            StreamCodec.ofMember(ServerMessageFlashbackAnimation::write, ServerMessageFlashbackAnimation::new);
++
++    public ServerMessageFlashbackAnimation(FriendlyByteBuf buf) {
++        this(buf.readVarInt(), buf.readUtf(), buf.readVarInt());
++    }
++
++    public void write(FriendlyByteBuf buf) {
++        buf.writeVarInt(entityId);
++        buf.writeUtf(input);
++        buf.writeVarInt(keys);
++    }
++
++    @Override
++    public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
++        return TYPE;
++    }
++}
 diff --git a/src/main/java/com/tacz/guns/network/message/ServerMessageFlashbackSound.java b/src/main/java/com/tacz/guns/network/message/ServerMessageFlashbackSound.java
 new file mode 100644
 index 0000000..32a46d7
